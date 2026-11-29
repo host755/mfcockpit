@@ -86,6 +86,38 @@ $tools = [
         ],
         'annotations' => ['title' => 'Crea task', 'readOnlyHint' => false, 'destructiveHint' => false],
     ],
+    [
+        'name' => 'list_tasks',
+        'description' => 'Elenca i task di un progetto (e, se serve, di una sezione) con id, corsia e numero di step. Serve per trovare l\'id esatto prima di update_task o per controllare doppioni.',
+        'inputSchema' => [
+            'type' => 'object',
+            'properties' => [
+                'project' => ['type' => 'string', 'description' => 'Nome esatto del progetto'],
+                'section' => ['type' => 'string', 'description' => 'Nome della sezione (facoltativa)'],
+                'show_steps' => ['type' => 'boolean', 'description' => 'Se true mostra anche il testo degli step (predefinito false)'],
+            ],
+            'required' => ['project'],
+        ],
+        'annotations' => ['title' => 'Elenca task', 'readOnlyHint' => true],
+    ],
+    [
+        'name' => 'update_task',
+        'description' => 'Modifica un task esistente del cockpit: titolo, corsia, note, aggiunta o rimozione di step. Il task si indica con l\'id (da list_tasks). Per spostare step da un task a un altro: remove_steps sul primo e add_steps sul secondo. Non crea e non cancella task.',
+        'inputSchema' => [
+            'type' => 'object',
+            'properties' => [
+                'id' => ['type' => 'integer', 'description' => 'Id del task (vedi list_tasks)'],
+                'new_title' => ['type' => 'string', 'description' => 'Nuovo titolo, massimo 255 caratteri (facoltativo)'],
+                'status' => ['type' => 'string', 'enum' => STATI, 'description' => 'Nuova corsia (facoltativa)'],
+                'body' => ['type' => 'string', 'description' => 'Nuove note, sostituiscono le precedenti (facoltativo)'],
+                'remove_steps' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Testo esatto degli step da togliere (facoltativo)'],
+                'add_steps' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Step da aggiungere (facoltativo)'],
+                'add_at' => ['type' => 'string', 'enum' => ['start', 'end'], 'description' => 'Dove aggiungere gli step; predefinito end'],
+            ],
+            'required' => ['id'],
+        ],
+        'annotations' => ['title' => 'Modifica task', 'readOnlyHint' => false, 'destructiveHint' => false],
+    ],
 ];
 
 switch ($method) {
@@ -165,6 +197,123 @@ switch ($method) {
                 tool_text($id, $esito['err'], true);
             }
             tool_text($id, 'Creato in ' . $proj . ($sez !== '' ? ' / ' . $sez : '') . ' (' . $status . '): ' . $title);
+        }
+
+        if ($name === 'list_tasks') {
+            $proj = isset($args['project']) && is_string($args['project']) ? mb_substr(trim($args['project']), 0, 80) : '';
+            $sez = isset($args['section']) && is_string($args['section']) ? mb_substr(trim($args['section']), 0, 80) : '';
+            $showSteps = ($args['show_steps'] ?? false) === true;
+            $s = store_read();
+            $pid = find_project($s, $proj, false);
+            if ($pid === null) {
+                tool_text($id, 'Progetto non trovato: "' . $proj . '". Usa list_projects.', true);
+            }
+            $zid = null;
+            if ($sez !== '') {
+                $zid = find_sezione($s, $pid, $sez, false);
+                if ($zid === null) {
+                    tool_text($id, 'Sezione non trovata: "' . $sez . '". Usa list_projects.', true);
+                }
+            }
+            $righe = [];
+            foreach ($s['tasks'] as $t) {
+                if ((int)($t['project_id'] ?? 0) !== $pid || ($zid !== null && (int)($t['sezione_id'] ?? 0) !== $zid)) {
+                    continue;
+                }
+                $st = is_array($t['steps'] ?? null) ? $t['steps'] : [];
+                $fatti = count(array_filter($st, static fn($x) => !empty($x['done'])));
+                $righe[] = '#' . $t['id'] . ' [' . ($t['status'] ?? '') . '] ' . ($t['title'] ?? '') . ' (step ' . $fatti . '/' . count($st) . ')';
+                if ($showSteps) {
+                    foreach ($st as $i => $x) {
+                        $righe[] = '    ' . ($i + 1) . '. ' . (!empty($x['done']) ? '[x] ' : '[ ] ') . ($x['text'] ?? '');
+                    }
+                }
+            }
+            tool_text($id, $righe ? implode("\n", $righe) : 'Nessun task.');
+        }
+
+        if ($name === 'update_task') {
+            $tid = isset($args['id']) && is_numeric($args['id']) ? (int)$args['id'] : 0;
+            $listaStr = static function ($v, int $max): array {
+                $out = [];
+                foreach (array_slice(is_array($v) ? $v : [], 0, 50) as $t) {
+                    $t = is_string($t) ? mb_substr(trim($t), 0, $max) : '';
+                    if ($t !== '') {
+                        $out[] = $t;
+                    }
+                }
+                return $out;
+            };
+            $newTitle = isset($args['new_title']) && is_string($args['new_title']) ? mb_substr(trim($args['new_title']), 0, 255) : null;
+            $newStatus = isset($args['status']) && is_string($args['status']) ? trim($args['status']) : null;
+            $newBody = isset($args['body']) && is_string($args['body']) ? mb_substr(trim($args['body']), 0, 20000) : null;
+            $remove = $listaStr($args['remove_steps'] ?? [], 500);
+            $add = $listaStr($args['add_steps'] ?? [], 500);
+            $addAt = ($args['add_at'] ?? 'end') === 'start' ? 'start' : 'end';
+            if ($tid <= 0) {
+                tool_text($id, 'Serve l\'id del task (vedi list_tasks).', true);
+            }
+            if ($newTitle === '') {
+                tool_text($id, 'Il nuovo titolo non può essere vuoto.', true);
+            }
+            if ($newStatus !== null && !in_array($newStatus, STATI, true)) {
+                tool_text($id, 'Corsia non valida. Valori ammessi: ' . implode(', ', STATI) . '.', true);
+            }
+
+            $esito = store_mutate(function (array &$s) use ($tid, $newTitle, $newStatus, $newBody, $remove, $add, $addAt) {
+                foreach ($s['tasks'] as &$t) {
+                    if ((int)($t['id'] ?? 0) !== $tid) {
+                        continue;
+                    }
+                    $now = now_iso();
+                    $steps = is_array($t['steps'] ?? null) ? $t['steps'] : [];
+                    $tolti = 0;
+                    $nonTrovati = [];
+                    foreach ($remove as $r) {
+                        $trovato = false;
+                        foreach ($steps as $i => $x) {
+                            if (norm((string)($x['text'] ?? '')) === norm($r)) {
+                                array_splice($steps, $i, 1);
+                                $tolti++;
+                                $trovato = true;
+                                break;
+                            }
+                        }
+                        if (!$trovato) {
+                            $nonTrovati[] = $r;
+                        }
+                    }
+                    if ($nonTrovati) {
+                        return ['err' => 'Step non trovati, nessuna modifica fatta: "' . implode('", "', array_map(static fn($x) => mb_substr($x, 0, 60), $nonTrovati)) . '".'];
+                    }
+                    $nuovi = array_map(static fn($x) => ['text' => $x, 'done' => false], $add);
+                    $steps = $addAt === 'start' ? array_merge($nuovi, $steps) : array_merge($steps, $nuovi);
+                    if (count($steps) > 200) {
+                        return ['err' => 'Troppi step nel task (massimo 200).'];
+                    }
+                    $t['steps'] = array_values($steps);
+                    if ($newTitle !== null) {
+                        $t['title'] = $newTitle;
+                    }
+                    if ($newBody !== null) {
+                        $t['body'] = $newBody;
+                    }
+                    if ($newStatus !== null) {
+                        $t['status'] = $newStatus;
+                        if ($newStatus === 'in_corso' && empty($t['started_at'])) {
+                            $t['started_at'] = $now;
+                        }
+                        $t['closed_at'] = $newStatus === 'completate' ? $now : null;
+                    }
+                    $t['updated'] = $now;
+                    return ['ok' => true, 'title' => $t['title'], 'tolti' => $tolti, 'aggiunti' => count($nuovi), 'totale' => count($t['steps'])];
+                }
+                return ['err' => 'Task non trovato: id ' . $tid . '. Usa list_tasks.'];
+            });
+            if (isset($esito['err'])) {
+                tool_text($id, $esito['err'], true);
+            }
+            tool_text($id, 'Aggiornato #' . $tid . ' "' . $esito['title'] . '": step tolti ' . $esito['tolti'] . ', aggiunti ' . $esito['aggiunti'] . ', totale ' . $esito['totale'] . '.');
         }
 
         rpc_err($id, -32602, 'Strumento sconosciuto: ' . $name);
