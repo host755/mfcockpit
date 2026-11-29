@@ -4,21 +4,25 @@ declare(strict_types=1);
 require __DIR__ . '/oauth-lib.php';
 
 // Metadati OAuth: server di autorizzazione (predefinito) e risorsa protetta (?r=resource).
+// Raggiungibili anche come /.well-known/openid-configuration, /.well-known/oauth-authorization-server
+// e /.well-known/oauth-protected-resource dentro questa cartella (vedi .htaccess): sono i percorsi
+// che i client cercano partendo da un indirizzo con sottocartella.
 
 send_security_headers();
 $base = base_url();
+$path = (string)parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
 
-if (($_GET['r'] ?? '') === 'resource' || str_ends_with((string)parse_url((string)($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH), '/.well-known/oauth-protected-resource')) {
+if (($_GET['r'] ?? '') === 'resource' || str_contains($path, '/.well-known/oauth-protected-resource')) {
     oauth_json([
         'resource' => $base . '/mcp.php',
-        'authorization_servers' => [$base . '/oauth-meta.php'],
+        'authorization_servers' => [$base],
         'bearer_methods_supported' => ['header'],
         'scopes_supported' => ['task'],
     ]);
 }
 
 oauth_json([
-    'issuer' => $base . '/oauth-meta.php',
+    'issuer' => $base,
     'authorization_endpoint' => $base . '/oauth-authorize.php',
     'token_endpoint' => $base . '/oauth-token.php',
     'registration_endpoint' => $base . '/oauth-register.php',

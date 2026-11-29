@@ -3,3 +3,7 @@
 RewriteEngine On
 RewriteCond %{HTTP:Authorization} .+
 RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+# Metadati OAuth nei percorsi standard, dentro questa cartella
+RewriteRule ^\.well-known/(openid-configuration|oauth-authorization-server)/?$ oauth-meta.php [L]
+RewriteRule ^\.well-known/oauth-protected-resource(/mcp\.php)?/?$ oauth-meta.php?r=resource [L,QSA]
