@@ -1,0 +1,7 @@
+config.php
+data/
+*.bak
+*.bak-*
+._*
+.DS_Store
+LEGGIMI.txt

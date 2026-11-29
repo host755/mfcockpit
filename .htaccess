@@ -1,0 +1,5 @@
+
+# Passa l'intestazione Authorization a PHP (collegamento di Claude)
+RewriteEngine On
+RewriteCond %{HTTP:Authorization} .+
+RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
