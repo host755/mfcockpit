@@ -71,7 +71,7 @@ $tools = [
     ],
     [
         'name' => 'create_task',
-        'description' => 'Crea un task nel cockpit di Marco, dentro un progetto esistente (e, se serve, una sua sezione). Non crea progetti né sezioni. Il titolo deve riprendere le parole di Marco. Se non indicato, il task va in "brainstorming".',
+        'description' => 'Crea un task nel cockpit di Marco, dentro un progetto esistente (e, se serve, una sua sezione). Per creare progetti o sezioni usa create_project e create_section. Il titolo deve riprendere le parole di Marco. Se non indicato, il task va in "brainstorming".',
         'inputSchema' => [
             'type' => 'object',
             'properties' => [
@@ -102,7 +102,7 @@ $tools = [
     ],
     [
         'name' => 'update_task',
-        'description' => 'Modifica un task esistente del cockpit: titolo, corsia, note, aggiunta o rimozione di step. Il task si indica con l\'id (da list_tasks). Per spostare step da un task a un altro: remove_steps sul primo e add_steps sul secondo. Non crea e non cancella task.',
+        'description' => 'Modifica un task esistente del cockpit: titolo, corsia, note, aggiunta o rimozione di step. Il task si indica con l\'id (da list_tasks). Per spostare step da un task a un altro: remove_steps sul primo e add_steps sul secondo. Con section sposta il task in un\'altra sezione dello stesso progetto (stringa vuota = nessuna sezione). Non crea e non cancella task.',
         'inputSchema' => [
             'type' => 'object',
             'properties' => [
@@ -113,10 +113,36 @@ $tools = [
                 'remove_steps' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Testo esatto degli step da togliere (facoltativo)'],
                 'add_steps' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Step da aggiungere (facoltativo)'],
                 'add_at' => ['type' => 'string', 'enum' => ['start', 'end'], 'description' => 'Dove aggiungere gli step; predefinito end'],
+                'section' => ['type' => 'string', 'description' => 'Sposta il task in questa sezione del suo progetto; stringa vuota = nessuna sezione (facoltativo)'],
             ],
             'required' => ['id'],
         ],
         'annotations' => ['title' => 'Modifica task', 'readOnlyHint' => false, 'destructiveHint' => false],
+    ],
+    [
+        'name' => 'create_project',
+        'description' => 'Crea un nuovo progetto (cliente) nel cockpit. Se esiste già con lo stesso nome non fa nulla.',
+        'inputSchema' => [
+            'type' => 'object',
+            'properties' => [
+                'name' => ['type' => 'string', 'description' => 'Nome del progetto, massimo 60 caratteri'],
+            ],
+            'required' => ['name'],
+        ],
+        'annotations' => ['title' => 'Crea progetto', 'readOnlyHint' => false, 'destructiveHint' => false],
+    ],
+    [
+        'name' => 'create_section',
+        'description' => 'Crea una o più sezioni dentro un progetto esistente del cockpit. Le sezioni già presenti vengono saltate.',
+        'inputSchema' => [
+            'type' => 'object',
+            'properties' => [
+                'project' => ['type' => 'string', 'description' => 'Nome esatto del progetto (vedi list_projects)'],
+                'names' => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Nomi delle sezioni da creare, massimo 60 caratteri ciascuno'],
+            ],
+            'required' => ['project', 'names'],
+        ],
+        'annotations' => ['title' => 'Crea sezioni', 'readOnlyHint' => false, 'destructiveHint' => false],
     ],
 ];
 
@@ -127,7 +153,7 @@ switch ($method) {
         rpc_out($id, ['result' => [
             'protocolVersion' => in_array($want, $supported, true) ? $want : '2025-06-18',
             'capabilities' => ['tools' => ['listChanged' => false]],
-            'serverInfo' => ['name' => 'cockpit', 'version' => '1.0'],
+            'serverInfo' => ['name' => 'cockpit', 'version' => '1.1'],
         ]]);
 
     case 'ping':
@@ -250,6 +276,7 @@ switch ($method) {
             $remove = $listaStr($args['remove_steps'] ?? [], 500);
             $add = $listaStr($args['add_steps'] ?? [], 500);
             $addAt = ($args['add_at'] ?? 'end') === 'start' ? 'start' : 'end';
+            $newSez = isset($args['section']) && is_string($args['section']) ? mb_substr(trim($args['section']), 0, 80) : null;
             if ($tid <= 0) {
                 tool_text($id, 'Serve l\'id del task (vedi list_tasks).', true);
             }
@@ -260,12 +287,23 @@ switch ($method) {
                 tool_text($id, 'Corsia non valida. Valori ammessi: ' . implode(', ', STATI) . '.', true);
             }
 
-            $esito = store_mutate(function (array &$s) use ($tid, $newTitle, $newStatus, $newBody, $remove, $add, $addAt) {
+            $esito = store_mutate(function (array &$s) use ($tid, $newTitle, $newStatus, $newBody, $remove, $add, $addAt, $newSez) {
                 foreach ($s['tasks'] as &$t) {
                     if ((int)($t['id'] ?? 0) !== $tid) {
                         continue;
                     }
                     $now = now_iso();
+                    $zidNuova = false;
+                    if ($newSez !== null) {
+                        if ($newSez === '') {
+                            $zidNuova = null;
+                        } else {
+                            $zidNuova = find_sezione($s, (int)$t['project_id'], $newSez, false);
+                            if ($zidNuova === null) {
+                                return ['err' => 'Sezione non trovata nel progetto del task: "' . $newSez . '". Usa list_projects o create_section.'];
+                            }
+                        }
+                    }
                     $steps = is_array($t['steps'] ?? null) ? $t['steps'] : [];
                     $tolti = 0;
                     $nonTrovati = [];
@@ -292,6 +330,9 @@ switch ($method) {
                         return ['err' => 'Troppi step nel task (massimo 200).'];
                     }
                     $t['steps'] = array_values($steps);
+                    if ($zidNuova !== false) {
+                        $t['sezione_id'] = $zidNuova;
+                    }
                     if ($newTitle !== null) {
                         $t['title'] = $newTitle;
                     }
@@ -314,6 +355,54 @@ switch ($method) {
                 tool_text($id, $esito['err'], true);
             }
             tool_text($id, 'Aggiornato #' . $tid . ' "' . $esito['title'] . '": step tolti ' . $esito['tolti'] . ', aggiunti ' . $esito['aggiunti'] . ', totale ' . $esito['totale'] . '.');
+        }
+
+        if ($name === 'create_project') {
+            $pname = isset($args['name']) && is_string($args['name']) ? trim($args['name']) : '';
+            if ($pname === '' || mb_strlen($pname) > 60) {
+                tool_text($id, 'Nome progetto mancante o più lungo di 60 caratteri.', true);
+            }
+            $esito = store_mutate(function (array &$s) use ($pname) {
+                $esiste = find_project($s, $pname, false) !== null;
+                find_project($s, $pname, true);
+                return ['ok' => true, 'esiste' => $esiste];
+            });
+            tool_text($id, $esito['esiste'] ? 'Il progetto "' . $pname . '" esiste già.' : 'Creato progetto "' . $pname . '".');
+        }
+
+        if ($name === 'create_section') {
+            $proj = isset($args['project']) && is_string($args['project']) ? mb_substr(trim($args['project']), 0, 80) : '';
+            $nomi = [];
+            foreach (array_slice(is_array($args['names'] ?? null) ? $args['names'] : [], 0, 30) as $n) {
+                $n = is_string($n) ? trim($n) : '';
+                if ($n !== '' && mb_strlen($n) <= 60) {
+                    $nomi[] = $n;
+                }
+            }
+            if (!$nomi) {
+                tool_text($id, 'Serve almeno un nome di sezione valido (massimo 60 caratteri).', true);
+            }
+            $esito = store_mutate(function (array &$s) use ($proj, $nomi) {
+                $pid = find_project($s, $proj, false);
+                if ($pid === null) {
+                    return ['err' => 'Progetto non trovato: "' . $proj . '". Usa list_projects.'];
+                }
+                $creati = [];
+                $saltati = [];
+                foreach ($nomi as $n) {
+                    if (find_sezione($s, $pid, $n, false) !== null) {
+                        $saltati[] = $n;
+                    } else {
+                        find_sezione($s, $pid, $n, true);
+                        $creati[] = $n;
+                    }
+                }
+                return ['ok' => true, 'creati' => $creati, 'saltati' => $saltati];
+            });
+            if (isset($esito['err'])) {
+                tool_text($id, $esito['err'], true);
+            }
+            tool_text($id, 'Progetto ' . $proj . ': create ' . count($esito['creati']) . ' sezioni' . ($esito['creati'] ? ' (' . implode(', ', $esito['creati']) . ')' : '') . ($esito['saltati'] ? '; già presenti: ' . implode(', ', $esito['saltati']) : '') . '.');
         }
 
         rpc_err($id, -32602, 'Strumento sconosciuto: ' . $name);
