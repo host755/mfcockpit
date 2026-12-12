@@ -144,6 +144,30 @@ $tools = [
         ],
         'annotations' => ['title' => 'Crea sezioni', 'readOnlyHint' => false, 'destructiveHint' => false],
     ],
+    [
+        'name' => 'delete_task',
+        'description' => 'Elimina definitivamente uno o più task del cockpit, indicati per id (vedi list_tasks).',
+        'inputSchema' => [
+            'type' => 'object',
+            'properties' => [
+                'ids' => ['type' => 'array', 'items' => ['type' => 'integer'], 'description' => 'Id dei task da eliminare'],
+            ],
+            'required' => ['ids'],
+        ],
+        'annotations' => ['title' => 'Elimina task', 'readOnlyHint' => false, 'destructiveHint' => true],
+    ],
+    [
+        'name' => 'delete_project',
+        'description' => 'Elimina definitivamente un progetto del cockpit con tutte le sue sezioni, i suoi task e i suoi avvisi.',
+        'inputSchema' => [
+            'type' => 'object',
+            'properties' => [
+                'name' => ['type' => 'string', 'description' => 'Nome esatto del progetto (vedi list_projects)'],
+            ],
+            'required' => ['name'],
+        ],
+        'annotations' => ['title' => 'Elimina progetto', 'readOnlyHint' => false, 'destructiveHint' => true],
+    ],
 ];
 
 switch ($method) {
@@ -403,6 +427,50 @@ switch ($method) {
                 tool_text($id, $esito['err'], true);
             }
             tool_text($id, 'Progetto ' . $proj . ': create ' . count($esito['creati']) . ' sezioni' . ($esito['creati'] ? ' (' . implode(', ', $esito['creati']) . ')' : '') . ($esito['saltati'] ? '; già presenti: ' . implode(', ', $esito['saltati']) : '') . '.');
+        }
+
+        if ($name === 'delete_task') {
+            $ids = [];
+            foreach (array_slice(is_array($args['ids'] ?? null) ? $args['ids'] : [], 0, 200) as $x) {
+                if (is_numeric($x) && (int)$x > 0) {
+                    $ids[] = (int)$x;
+                }
+            }
+            if (!$ids) {
+                tool_text($id, 'Serve almeno un id di task (vedi list_tasks).', true);
+            }
+            $esito = store_mutate(function (array &$s) use ($ids) {
+                $tolti = [];
+                $s['tasks'] = array_values(array_filter($s['tasks'], static function ($t) use ($ids, &$tolti) {
+                    if (in_array((int)($t['id'] ?? 0), $ids, true)) {
+                        $tolti[] = '#' . $t['id'] . ' ' . ($t['title'] ?? '');
+                        return false;
+                    }
+                    return true;
+                }));
+                return ['tolti' => $tolti];
+            });
+            tool_text($id, $esito['tolti'] ? 'Eliminati ' . count($esito['tolti']) . " task:\n" . implode("\n", $esito['tolti']) : 'Nessun task trovato con quegli id.', !$esito['tolti']);
+        }
+
+        if ($name === 'delete_project') {
+            $proj = isset($args['name']) && is_string($args['name']) ? mb_substr(trim($args['name']), 0, 80) : '';
+            $esito = store_mutate(function (array &$s) use ($proj) {
+                $pid = find_project($s, $proj, false);
+                if ($pid === null) {
+                    return ['err' => 'Progetto non trovato: "' . $proj . '". Usa list_projects.'];
+                }
+                $nt = count($s['tasks']);
+                $s['tasks'] = array_values(array_filter($s['tasks'], static fn($t) => (int)($t['project_id'] ?? 0) !== $pid));
+                $nv = count($s['voci'] ?? []);
+                $s['voci'] = array_values(array_filter($s['voci'] ?? [], static fn($v) => (int)($v['project_id'] ?? 0) !== $pid));
+                $s['projects'] = array_values(array_filter($s['projects'], static fn($p) => (int)$p['id'] !== $pid));
+                return ['task' => $nt - count($s['tasks']), 'voci' => $nv - count($s['voci'])];
+            });
+            if (isset($esito['err'])) {
+                tool_text($id, $esito['err'], true);
+            }
+            tool_text($id, 'Eliminato il progetto "' . $proj . '" con ' . $esito['task'] . ' task e ' . $esito['voci'] . ' avvisi/resoconti.');
         }
 
         rpc_err($id, -32602, 'Strumento sconosciuto: ' . $name);
